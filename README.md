@@ -1,5 +1,7 @@
 # OtoWake
 
+[![PayPal](https://img.shields.io/badge/Donate-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/ServalC4t)
+
 [日本語の説明はこちら](README.ja.md)
 
 A small Windows tray tool that mirrors what you hear on one or more output devices to other output devices, for example your headphones to the HDMI output that feeds a capture card.
@@ -47,6 +49,12 @@ If you move the exe after turning on "Start with Windows", turn it on again. To 
 - The copy lags by some tens of milliseconds. If it is out of sync with video, adjust the sync offset on the receiving side.
 - Two devices run on separate clocks, so rare small dropouts are possible over long sessions (see `droppedPackets` and `refills` in `otowake.log`).
 - The volume of the copy follows the volume setting of the target device.
+
+## Support
+
+If you find OtoWake useful, please consider supporting the development!
+
+[![PayPal](https://img.shields.io/badge/Donate-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/ServalC4t)
 
 ## Files (in `%APPDATA%\OtoWake`)
 
