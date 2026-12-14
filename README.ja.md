@@ -1,5 +1,7 @@
 # OtoWake（音分け）
 
+[![PayPal](https://img.shields.io/badge/Donate-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/ServalC4t)
+
 いま聞いている音を、もう1つの出力先（キャプチャボード行きのHDMIなど）にもコピーする小さな常駐ツールです。
 
 - いつもの出力（イヤホンなど）は変えません。音を横から写し取るだけなので、そちらに遅延は足しません。
@@ -45,6 +47,12 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 - コピー先は、数十ミリ秒ほど遅れます。配信側で映像とずれる場合は、同期オフセットで合わせてください。
 - 2つの機器の時計の差を埋めるため、長時間の動作ではまれに小さな途切れが出る可能性があります（`otowake.log` の droppedPackets と refills で確認できます）。
 - コピー先の音量は、コピー先デバイスの音量設定に従います。
+
+## 支援
+
+役に立ったら、開発の支援をご検討ください。
+
+[![PayPal](https://img.shields.io/badge/Donate-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/ServalC4t)
 
 ## ファイル（`%APPDATA%\OtoWake` に保存）
 
