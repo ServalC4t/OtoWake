@@ -4,7 +4,7 @@
 
 [日本語の説明はこちら](README.ja.md)
 
-A small Windows tray tool that mirrors what you hear on one or more output devices to other output devices, for example your headphones to the HDMI output that feeds a capture card.
+A small Windows tray tool that copies what you hear on one or more output devices, and microphones or other inputs, to other output devices, for example your headphones and your mic to the HDMI output that feeds a capture card.
 
 - The original output is not rerouted, so no delay is added to it. The tool only taps the sound.
 - No driver or virtual device. It uses WASAPI loopback, which is built into Windows.
@@ -41,7 +41,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 If you move the exe after turning on "Start with Windows", turn it on again. To remove the tool, turn that option off, exit, and delete the exe and `%APPDATA%\OtoWake`.
 
-"Default output device" as a source follows the Windows default when you switch it. Several sources are mixed on each target. A device cannot be both a source and a target, because the sound would loop. Only output devices can be sources (not microphones).
+"Default output device" as a source follows the Windows default when you switch it. Several sources are mixed on each target. A device cannot be both a source and a target, because the sound would loop. Microphones and other input devices can be sources too (shown with `[Input]`). If you were using "Listen to this device" in Windows for that microphone, turn it off, or the voice is heard twice. If nothing comes through, check that Windows allows desktop apps to use the microphone. Copying a microphone to speakers it can hear causes feedback.
 
 ## Limitations
 

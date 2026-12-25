@@ -96,6 +96,7 @@ namespace OtoWake
         public string Id;
         public string Name;
         public IMMDevice Handle;
+        public bool Input; // a microphone or other recording device
         public override string ToString() { return Name; }
     }
 
@@ -126,10 +127,14 @@ namespace OtoWake
             return d;
         }
 
-        public static List<Device> Outputs()
+        public static List<Device> Outputs() { return Devices(0 /* render */); }
+
+        public static List<Device> Inputs() { return Devices(1 /* capture */); }
+
+        static List<Device> Devices(int flow)
         {
             IMMDeviceCollection all;
-            Enumerator().EnumAudioEndpoints(0 /* render */, 1 /* active */, out all);
+            Enumerator().EnumAudioEndpoints(flow, 1 /* active */, out all);
             int count;
             all.GetCount(out count);
             List<Device> list = new List<Device>();
@@ -137,9 +142,25 @@ namespace OtoWake
             {
                 IMMDevice handle;
                 all.Item(i, out handle);
-                list.Add(Describe(handle));
+                Device d = Describe(handle);
+                d.Input = flow == 1;
+                list.Add(d);
             }
             return list;
+        }
+
+        // Returns null when there is no recording device.
+        public static Device DefaultInput()
+        {
+            try
+            {
+                IMMDevice handle;
+                Enumerator().GetDefaultAudioEndpoint(1, 0 /* console */, out handle);
+                Device d = Describe(handle);
+                d.Input = true;
+                return d;
+            }
+            catch (Exception) { return null; }
         }
 
         public static Device DefaultOutput()
@@ -156,10 +177,17 @@ namespace OtoWake
         public const string DefaultId = "default";
         public static string DefaultName { get { return L.T("既定の出力デバイス（切り替えに追従）", "Default output device (follows changes)"); } }
 
+        public const string DefaultInputId = "default-input";
+        public static string DefaultInputName { get { return L.T("既定の入力デバイス（マイク・切り替えに追従）", "Default input device (follows changes)"); } }
+
         public string Id;
         public string Name;
+        public bool Input;
 
         public Choice(string id, string name) { Id = id; Name = name; }
+        public Choice(string id, string name, bool input) : this(id, name) { Input = input; }
+
+        public bool IsDefault { get { return Id == DefaultId || Id == DefaultInputId; } }
 
         public Device Find(List<Device> outputs)
         {
@@ -187,7 +215,7 @@ namespace OtoWake
 
         static string SettingsFile { get { return Data.File("otowake.settings.txt"); } }
 
-        // One device per line: source|target <tab> id <tab> name. Returns null when nothing is set up.
+        // One device per line: source|input|target <tab> id <tab> name. Returns null when nothing is set up.
         public static Selection Load()
         {
             try
@@ -199,6 +227,7 @@ namespace OtoWake
                     string[] part = line.Split('\t');
                     if (part.Length < 3) continue;
                     if (part[0] == "source") s.Sources.Add(new Choice(part[1], part[2]));
+                    if (part[0] == "input") s.Sources.Add(new Choice(part[1], part[2], true));
                     if (part[0] == "target") s.Targets.Add(new Choice(part[1], part[2]));
                 }
                 return s.Sources.Count > 0 && s.Targets.Count > 0 ? s : null;
@@ -209,7 +238,7 @@ namespace OtoWake
         public void Save()
         {
             List<string> lines = new List<string>();
-            foreach (Choice c in Sources) lines.Add("source\t" + c.Id + "\t" + c.Name);
+            foreach (Choice c in Sources) lines.Add((c.Input ? "input\t" : "source\t") + c.Id + "\t" + c.Name);
             foreach (Choice c in Targets) lines.Add("target\t" + c.Id + "\t" + c.Name);
             File.WriteAllLines(SettingsFile, lines.ToArray());
         }
@@ -239,12 +268,16 @@ namespace OtoWake
     class Pipe
     {
         const uint Loopback = 0x00020000;
+        const uint EventCallback = 0x00040000;
         const uint AutoConvert = 0x80000000;
         const uint DefaultQuality = 0x08000000;
         const uint Silent = 0x2;
         const long BufferDuration = 2000000; // 200 ms in 100 ns units
         const int PrefillMs = 30;
         const int LimitMs = 90; // above this the copy lags too far behind, so drop a packet
+        // A live voice should lag less than mirrored sound.
+        const int MicPrefillMs = 20;
+        const int MicLimitMs = 60;
 
         public readonly string Label;
         readonly Device source, target;
@@ -295,6 +328,7 @@ namespace OtoWake
         void Run()
         {
             IAudioClient input = null, output = null;
+            AutoResetEvent ready = new AutoResetEvent(false);
             IntPtr format = IntPtr.Zero;
             try
             {
@@ -305,7 +339,13 @@ namespace OtoWake
                 int frameBytes = Marshal.ReadInt16(format, 12);
                 int bits = Marshal.ReadInt16(format, 14);
 
-                input.Initialize(0, Loopback, BufferDuration, 0, format, IntPtr.Zero);
+                bool mic = source.Input;
+                int prefillMs = mic ? MicPrefillMs : PrefillMs;
+                int limitMs = mic ? MicLimitMs : LimitMs;
+                input.Initialize(0, mic ? EventCallback : Loopback, BufferDuration, 0, format, IntPtr.Zero);
+                // A microphone wakes the loop as soon as sound arrives; loopback is polled.
+                if (mic) input.SetEventHandle(ready.SafeWaitHandle.DangerousGetHandle());
+                WaitHandle[] signals = new WaitHandle[] { stop, ready };
                 output.Initialize(0, AutoConvert | DefaultQuality, BufferDuration, 0, format, IntPtr.Zero);
                 IAudioCaptureClient capture = (IAudioCaptureClient)Service(input, typeof(IAudioCaptureClient));
                 IAudioRenderClient render = (IAudioRenderClient)Service(output, typeof(IAudioRenderClient));
@@ -317,7 +357,7 @@ namespace OtoWake
                 input.Start();
                 Log.Write("copying: " + Label);
 
-                while (!stop.WaitOne(5))
+                while (WaitHandle.WaitAny(signals, mic ? 100 : 5) != 0)
                 {
                     uint next;
                     capture.GetNextPacketSize(out next);
@@ -337,14 +377,14 @@ namespace OtoWake
                         output.GetCurrentPadding(out queued);
                         if (queued == 0)
                         {
-                            uint prefill = (uint)(rate * PrefillMs / 1000);
+                            uint prefill = (uint)(rate * prefillMs / 1000);
                             IntPtr gap;
                             render.GetBuffer(prefill, out gap);
                             render.ReleaseBuffer(prefill, Silent);
                             queued = prefill;
                             refilled++;
                         }
-                        if (queued > rate * LimitMs / 1000 || queued + frames > size)
+                        if (queued > rate * limitMs / 1000 || queued + frames > size)
                         {
                             dropped++;
                         }
@@ -375,6 +415,7 @@ namespace OtoWake
                 if (format != IntPtr.Zero) Marshal.FreeCoTaskMem(format);
                 if (input != null) Marshal.ReleaseComObject(input);
                 if (output != null) Marshal.ReleaseComObject(output);
+                ready.Dispose();
             }
         }
     }
@@ -419,10 +460,13 @@ namespace OtoWake
             if (selection != null)
             {
                 List<Device> outputs = Audio.Outputs();
+                List<Device> inputs = Audio.Inputs();
                 Dictionary<string, Device> sources = new Dictionary<string, Device>();
                 foreach (Choice c in selection.Sources)
                 {
-                    Device d = c.Id == Choice.DefaultId ? Audio.DefaultOutput() : c.Find(outputs);
+                    Device d = c.Id == Choice.DefaultId ? Audio.DefaultOutput()
+                        : c.Id == Choice.DefaultInputId ? Audio.DefaultInput()
+                        : c.Find(c.Input ? inputs : outputs);
                     if (d != null) sources[d.Id] = d;
                 }
                 foreach (Choice c in selection.Targets)
@@ -471,7 +515,7 @@ namespace OtoWake
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(440, 438);
+            ClientSize = new Size(440, 486);
 
             Selection saved = Selection.Load();
             List<Device> outputs = Audio.Outputs();
@@ -483,12 +527,15 @@ namespace OtoWake
                 from.Add(new Choice(d.Id, d.Name));
                 to.Add(new Choice(d.Id, d.Name));
             }
+            List<Device> inputs = Audio.Inputs();
+            from.Add(new Choice(Choice.DefaultInputId, Choice.DefaultInputName, true));
+            foreach (Device d in inputs) from.Add(new Choice(d.Id, d.Name, true));
 
-            AddList(L.T("コピー元（この音を写し取る・複数可）", "Copy from (sound to mirror, multiple allowed)"), sources, from, saved == null ? null : saved.Sources, outputs, 14);
-            AddList(L.T("コピー先（ここに流す・複数可）", "Copy to (where to play it, multiple allowed)"), targets, to, saved == null ? null : saved.Targets, outputs, 228);
+            AddList(L.T("コピー元（出力の音やマイク・複数可）", "Copy from (output sound or microphones, multiple allowed)"), sources, from, saved == null ? null : saved.Sources, outputs, inputs, 14, 176);
+            AddList(L.T("コピー先（ここに流す・複数可）", "Copy to (where to play it, multiple allowed)"), targets, to, saved == null ? null : saved.Targets, outputs, inputs, 276, 128);
             // A big arrow between the two lists: sound flows from the top one to the bottom one.
             Panel arrow = new Panel();
-            arrow.SetBounds(16, 172, 408, 48);
+            arrow.SetBounds(16, 220, 408, 48);
             arrow.Paint += delegate(object sender, PaintEventArgs e)
             {
                 float w = arrow.Width, h = arrow.Height;
@@ -504,12 +551,12 @@ namespace OtoWake
 
             Button ok = new Button();
             ok.Text = "OK";
-            ok.SetBounds(220, 396, 100, 30);
+            ok.SetBounds(220, 444, 100, 30);
             ok.Click += delegate { Apply(outputs); };
 
             Button cancel = new Button();
             cancel.Text = L.T("キャンセル", "Cancel");
-            cancel.SetBounds(324, 396, 100, 30);
+            cancel.SetBounds(324, 444, 100, 30);
             cancel.DialogResult = DialogResult.Cancel;
 
             AcceptButton = ok;
@@ -522,10 +569,14 @@ namespace OtoWake
         {
             public Choice Choice;
             public bool Missing;
-            public override string ToString() { return Missing ? L.T("（未接続）", "(not connected) ") + Choice.Name : Choice.Name; }
+            public override string ToString()
+            {
+                string name = Choice.Input && !Choice.IsDefault ? L.T("［入力］", "[Input] ") + Choice.Name : Choice.Name;
+                return Missing ? L.T("（未接続）", "(not connected) ") + name : name;
+            }
         }
 
-        void AddList(string title, CheckedListBox list, List<Choice> choices, List<Choice> saved, List<Device> outputs, int top)
+        void AddList(string title, CheckedListBox list, List<Choice> choices, List<Choice> saved, List<Device> outputs, List<Device> inputs, int top, int height)
         {
             Label label = new Label();
             label.Text = title;
@@ -534,20 +585,20 @@ namespace OtoWake
             list.CheckOnClick = true;
             list.IntegralHeight = false;
             list.HorizontalScrollbar = true;
-            list.SetBounds(16, top + 24, 408, 128);
+            list.SetBounds(16, top + 24, 408, height);
 
             foreach (Choice c in choices)
             {
                 Entry entry = new Entry();
                 entry.Choice = c;
-                bool on = saved != null && saved.Exists(s => s.Id == c.Id ||
-                    (s.Name == c.Name && s.Id != Choice.DefaultId && s.Find(outputs) != null && s.Find(outputs).Id == c.Id));
+                bool on = saved != null && saved.Exists(s => s.Input == c.Input && (s.Id == c.Id ||
+                    (!s.IsDefault && s.Name == c.Name && s.Find(s.Input ? inputs : outputs) != null && s.Find(s.Input ? inputs : outputs).Id == c.Id)));
                 list.Items.Add(entry, on);
             }
             // Keep saved devices that are unplugged right now, so that OK does not forget them.
             if (saved != null)
                 foreach (Choice s in saved)
-                    if (s.Id != Choice.DefaultId && s.Find(outputs) == null)
+                    if (!s.IsDefault && s.Find(s.Input ? inputs : outputs) == null)
                     {
                         Entry entry = new Entry();
                         entry.Choice = s;
@@ -571,6 +622,7 @@ namespace OtoWake
             else
                 foreach (Choice s in selection.Sources)
                 {
+                    if (s.Input) continue; // a microphone cannot also be a target
                     string id = s.Id == Choice.DefaultId ? Audio.DefaultOutput().Id : s.Id;
                     Choice both = selection.Targets.Find(t => t.Id == id);
                     if (both != null)

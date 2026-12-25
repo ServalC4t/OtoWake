@@ -1,5 +1,5 @@
 ﻿; Inno Setup script. Per-user install, no administrator rights needed.
-#define Version "1.0.0"
+#define Version "1.1.0"
 
 [Setup]
 AppId={{6B0E4C1A-9D3F-4E57-9A52-3C7F1E8B2D64}
